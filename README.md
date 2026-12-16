@@ -273,7 +273,7 @@ WhatsApp 多账号管理、Telegram 多账号管理、WhatsApp 实时翻译
 ### 文档
 
 - 桌面端使用基于 electron 开源框架 electron-egg: https://www.kaka996.com
-- 后台翻译授权后台管理端: https://eladmin.vip
+- 后台翻译管理端: https://eladmin.vip（旧版包含的桌面授权管理不再由当前桌面端使用）
 
 <a id="项目截图"></a>
 
@@ -283,10 +283,10 @@ WhatsApp 多账号管理、Telegram 多账号管理、WhatsApp 实时翻译
 
 #### 桌面端
 
-- **登录**  
+- **旧版登录界面**（当前桌面端已移除此机器码/授权码验证流程）
   ![登录页面](images/login.png)
 
-- **首页**（统计功能还未实现，当前只是一个 demo）  
+- **首页**（展示本机客户档案、平台账号状态及可追溯的 30 天新增趋势）
   ![首页](images/home.png)
 
 - **会话管理(WhatsApp)**  
@@ -329,8 +329,50 @@ WhatsApp 多账号管理、Telegram 多账号管理、WhatsApp 实时翻译
 
 ### 项目启动流程
 
-1. 先将后台翻译授权系统启动
-2. 启动成功后再启动该项目，进入根目录 package.json 文件，安装依赖然后运行 `npm dev` 即可
+1. WhatsApp 实时收件翻译默认使用内置离线模型，无需 API key 或服务地址。支持英语、西班牙语、葡萄牙语、法语、德语、阿拉伯语、日语、韩语翻译为简体中文，非英语经英语中转。模型在本机执行，不向翻译服务发送聊天内容；语言检测无法可靠识别时（尤其是短消息）保留原文并提示，不猜测语言。翻译准确性不能保证。离线模型约 670 MiB，首次翻译可能较慢。
+   单条消息翻译失败时，可点击该消息下方的“重试”，不会发送消息；语言识别不确定或模型缺失时，重试不保证成功。
+   自动识别不是完全可靠：葡萄牙语与加利西亚语等相近语言可能难以区分，即使消息较长也可能提示无法识别。旧翻译服务配置和密钥保留在本机但不再使用；首页会提示切换至离线模式。桌面端不再进行机器码/授权码验证。
+2. 在仓库根目录安装桌面端依赖：`npm install`
+3. 安装前端依赖：`npm --prefix frontend install`
+4. 启动成功后运行 `npm run dev` 启动开发版
+
+首页按平台、账号和客户分别统计首次观察到的可验证入站消息，并按本地日期显示最近 30 天。旧画像的建档时间不是首次联系时间，不纳入统计，无法回溯历史。当前仅尝试识别 WhatsApp 个人消息：只接受明确的号码标识、可确定的时间和启动后新消息；群聊、时间不明确的消息及 Telegram、Instagram 暂不统计，零值不代表没有客户。真实平台页面结构尚未验证，平台更新也可能影响识别。
+
+TelegramK 入口已移除。旧版号码和画像可能被同平台其他账号共享，历史记录无法证明是否曾被已删除账号使用，因此现阶段不自动删除这些旧记录。账号、配置、凭据及浏览器分区均保留，不清空其他平台的数据。
+
+Instagram 使用官方网页：在左侧选择 IG，新建账号卡片，再逐一打开并由用户登录。每个卡片使用独立持久化浏览器分区；登录状态和消息请以 Instagram 网页为准，本应用不读取账号密码或验证登录成功。网页兼容性及账号验证要求由 Instagram 决定。
+
+WhatsApp 页面中仅对侧栏内文字为“获取 Windows 版 WhatsApp”的独立横幅进行临时隐藏：包含链接时要求是官方安装链接；没有链接时要求只有一个关闭控件且没有其他控件。不点击或关闭其他提示。隐藏仅作用于当前页面，页面关闭时恢复；如果 WhatsApp 修改页面结构或文案，提示可能仍会出现。
+
+账号代理支持 SSH：在账号设置中选择 SSH，填写服务器、端口、用户名和密码，并从独立可信渠道核对服务器的 SHA-256 主机指纹后确认保存。主机指纹用于验证服务器身份，不是用户私钥，不能省略。密码使用系统安全存储加密；编辑 SSH 设置时需重新输入密码。旧版私钥配置不会自动连接或回退直连，也不会自动删除；请在账号设置中改用密码并重新确认指纹，保存后刷新账号。每个账号使用独立的本机 SOCKS 隧道；SSH 连接失败或断开时不会回退直连，刷新账号可重新连接。为避免绕过代理，SSH 模式禁用网页弹窗和非代理 UDP，通话等功能可能受限。指纹变更时应重新独立核对，不要直接信任未知指纹。
+
+HTTP/HTTPS 支持代理用户名密码（当前保存在本机账号配置中，未使用 SSH 的系统安全存储）；SOCKS5 仅支持无需认证的服务器。启用代理后，无效或不完整的配置会阻止账号连接，不会自动回退直连。为减少代理绕过，代理模式禁用网页弹窗和非代理 UDP，通话等功能可能受限。
+
+保存设置后，可点击“检测已保存代理”：使用独立临时会话通过该代理连接 WhatsApp 和 ipify 查询代理公网出口 IP，不读取聊天数据。ipify 会看到代理出口 IP，不接收聊天或代理密码；它不可达时会显示出口 IP 未知，检测失败也可能是代理、网络或目标网站不可用，不会尝试直连。未保存的编辑内容不参与检测。
+
+### 话术记事本
+
+在左侧「话术」中新增、编辑或删除数字编号和内容，支持换行。话术保存在本机用户数据目录 `saved-phrases.json`，未加密；请勿保存密码等敏感信息。在 WhatsApp 或 Instagram 聊天输入框中只输入完整编号，再按 Tab 填入对应内容，不会自动发送；请自行检查后手动发送。没有匹配编号时 Tab 正常使用，正在输入法组合时不会触发。为避免误触，Instagram 仅识别私信对话中标有英文 Message 或中文消息的输入框；网页结构或语言变化可能导致不触发，此时可手动复制话术。
+
+**离线模型与构建**：在 Windows 上执行 `powershell -File scripts\prepare-offline-models.ps1` 下载固定版本的模型并校验权重 SHA-256，然后执行 Windows x64 打包。下载需要网络和约 670 MiB 磁盘空间；模型文件不存入 Git。模型来源于 [Helsinki-NLP OPUS-MT](https://github.com/Helsinki-NLP/OPUS-MT-train)，由 [Xenova 转换并量化为 ONNX](https://huggingface.co/Xenova)；原预训练模型按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 分发。英语到中文模型取自 Tatoeba Challenge，其余为 OPUS-MT；Romance 模型覆盖西班牙语、葡萄牙语和法语。语言识别使用 [franc](https://github.com/wooorm/franc)（MIT）和本地 [CLD3](https://github.com/google/cld3)（Apache-2.0；[WASM 封装](https://github.com/kwonoj/cld3-asm)为 MIT），不是在线 Google API；两者结果不一致时不翻译。推理使用 [Transformers.js](https://github.com/huggingface/transformers.js)（Apache-2.0）和 ONNX Runtime（MIT）。离线模型只能翻译到简体中文。
+
+CLD3 copyright 2016 Google Inc. Apache-2.0 许可证文本随 Transformers.js 一同包含在安装包中。
+
+**离线翻译方案核查（2026-12）**：
+
+- 当前 [Transformers.js](https://github.com/huggingface/transformers.js)（Apache-2.0）结合 [ONNX Runtime](https://github.com/microsoft/onnxruntime)（MIT），加载本地 [OPUS-MT](https://github.com/Helsinki-NLP/Opus-MT) / [Tatoeba](https://github.com/Helsinki-NLP/Tatoeba-Challenge) 权重（CC BY 4.0），无需服务和 API key。上述八种语言模型文件合计约 670 MiB，非英语经英语中转；短消息或语言识别不确定时不会猜测。已有 Windows x64 Electron 集成。消息重建时复用本次运行中的译文，消息内容变化后不会回填旧译文。
+- [Argos Translate](https://github.com/argosopentech/argos-translate)（程序 MIT）本地运行，列出上述语言，可通过中间语言转换；但翻译包须按方向安装，模型权重许可须逐包核实，[离线部署还须准备断句资源](https://argos-translate.readthedocs.io/en/latest/source/troubleshooting.html#offline-translation)。其 Python wheel 约 41 KB 不包含全部依赖和模型；[CTranslate2](https://github.com/OpenNMT/CTranslate2)（MIT）的 Windows x64 Python 3.11 wheel 约 22 MiB，另需 Python、模型及依赖，[Windows 需要 VC++ 运行时](https://opennmt.net/CTranslate2/installation.html)。尚无本项目场景的质量或性能优势证据，因此不捆绑。
+- [NLLB-200 distilled 600M](https://huggingface.co/facebook/nllb-200-distilled-600M) 可本地运行并覆盖众多语言，但其模型卡标注 CC BY-NC、研究用途且不用于生产；[原始权重](https://huggingface.co/facebook/nllb-200-distilled-600M/tree/main)约 2.46 GB。未证明适合分发及现有用途，不引入。
+
+### Windows x64 安装包
+
+在 Windows 上完成上述依赖安装后，运行：
+
+```powershell
+npm run build-w-64
+```
+
+该命令会先构建前端并将其放入 `public/dist`，再生成 NSIS 安装程序和增量更新文件。安装程序输出到 `out/`，文件名格式为 `seaToolbox-win-1.0.0-x64.exe`。
 
 <a id="备注"></a>
 

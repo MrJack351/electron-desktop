@@ -1,6 +1,7 @@
 'use strict';
 
 const path = require('path');
+const isolationBuild = require('../utils/isolationBuild');
 
 /**
  * 默认配置
@@ -157,12 +158,12 @@ module.exports = (appInfo) => {
       enable: true,
     },
     awaken: {
-      enable: true,
+      enable: !isolationBuild,
       protocol: 'ee',
       args: []
     },
     autoUpdater: {
-      enable: true,
+      enable: !isolationBuild,
       windows: false,
       macOS: false,
       linux: false,

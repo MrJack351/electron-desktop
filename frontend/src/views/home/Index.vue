@@ -10,7 +10,8 @@
             :class="{ active: activeMenu === item.id }"
             @click="handleMenuSelect(item.id)"
         >
-          <el-icon><img :src="item.icon" class="platform-svg" draggable="false"></el-icon>
+          <el-icon v-if="item.icon"><img :src="item.icon" class="platform-svg" draggable="false"></el-icon>
+          <span v-else class="platform-text">{{ item.label }}</span>
         </div>
       </div>
 
@@ -36,13 +37,13 @@ import { useRouter } from 'vue-router';
 import HomePage from "@/views/platform/HomePage.vue";
 import WhatsApp from "@/views/platform/WhatsApp.vue";
 import Telegram from "@/views/platform/Telegram.vue";
-import TelegramK from "@/views/platform/TelegramK.vue";
+import Instagram from "@/views/platform/Instagram.vue";
+import Phrases from "@/views/platform/Phrases.vue";
 
 // 导入图标文件
 import homeIcon from '@/assets/svgs/index.svg';
 import whatsappIcon from '@/assets/svgs/whatsapp.svg';
 import telegramIcon from '@/assets/svgs/telegram.svg';
-import telegramKIcon from '@/assets/svgs/telegramK.svg';
 import quitIcon from '@/assets/svgs/quit.svg';
 import { ipc } from '@/utils/ipcRenderer';
 // 定义通信频道，即路由
@@ -54,8 +55,9 @@ const ipcApiRoute = {
 const menuItems = [
   { id: 'home', icon: homeIcon, component: markRaw(HomePage) },
   { id: 'whatsApp', icon: whatsappIcon, component: markRaw(WhatsApp) },
+  { id: 'instagram', label: 'IG', component: markRaw(Instagram) },
+  { id: 'phrases', label: '话术', component: markRaw(Phrases) },
   { id: 'telegram', icon: telegramIcon, component: markRaw(Telegram) },
-  { id: 'telegramK', icon: telegramKIcon, component: markRaw(TelegramK) },
 ];
 
 const activeMenu = ref('home');
@@ -76,7 +78,7 @@ function handleMenuSelect(index) {
 // 处理退出按钮点击
 function handleLogout() {
   ipc.invoke(ipcApiRoute.logout,{}).then(()=>{
-    router.push('/login');
+    router.push('/home');
   })
 }
 </script>
@@ -137,6 +139,10 @@ function handleLogout() {
 .platform-svg {
   height: 30px;
   width: 30px;
+}
+.platform-text {
+  font-size: 15px;
+  font-weight: 700;
 }
 
 /* 自定义滚动条样式 */

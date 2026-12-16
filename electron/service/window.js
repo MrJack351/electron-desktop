@@ -8,12 +8,16 @@ const path = require('path');
 const fs = require('fs');
 const platforms = [
     { platform: 'Telegram', url: 'https://web.telegram.org/a/' },
-    { platform: 'TelegramK', url: 'https://web.telegram.org/k/' },
     { platform: 'WhatsApp', url: 'https://web.whatsapp.com/' },
+    { platform: 'Instagram', url: 'https://www.instagram.com/' },
     // { platform: 'Telegram', url: 'https://www.browserscan.net/zh/' },
     // { platform: 'WhatsApp', url: 'https://ipcs.vip/' },
 ];
 const { Service } = require('ee-core');
+const { unreadMessageCounter } = require('../utils/unreadMessageCounter');
+const sshProxySettings = require('../utils/sshProxySettings');
+const { SshProxyManager } = require('../utils/sshProxy');
+const { validateProxy } = require('../utils/proxySettings');
 /**
  * 示例服务（service层为单例）
  * @class
@@ -23,6 +27,24 @@ class WindowService extends Service {
     constructor(ctx) {
         super(ctx);
         app.platforms = app.platforms || platforms;
+        this.sshBlockedSessions = new Set();
+        this.sshProxies = new SshProxyManager({
+            onDisconnect: (cardId) => {
+                const view = app.viewsMap.get(cardId);
+                if (view && !view.webContents.isDestroyed()) {
+                    view.webContents.session.webRequest.onBeforeRequest((_details, callback) => callback({ cancel: true }));
+                    this.sshBlockedSessions.add(cardId);
+                    void view.webContents.session.closeAllConnections().catch(() => {
+                        Log.error('SSH 断线后关闭网络连接失败。');
+                    });
+                }
+                const mainWin = BrowserWindow.fromId(Addon.get('window').getMWCid());
+                if (mainWin) mainWin.webContents.send('ssh-proxy-disconnected', { cardId });
+            },
+        });
+        app.once('before-quit', () => {
+            for (const cardId of this.sshProxies.entries.keys()) this.sshProxies.stop(cardId);
+        });
     }
 
     async addCard(args, event) {
@@ -44,6 +66,7 @@ class WindowService extends Service {
             platform_url: url,
             active_status: 'false',
             online_status: 'false',
+            login_state: 'offline',
             show_badge: 'false'
         })
         await app.sdb.insert('card_config', {card_id: cardId, user_agent: userAgent})
@@ -53,23 +76,29 @@ class WindowService extends Service {
 
     async refreshCard(args, event) {
         const { platform, cardId } = args;
+        if (platform === 'TelegramK') return { status: false, message: 'TelegramK 已停用，历史数据已保留。' };
         const cardInfo = await app.sdb.selectOne('cards',{card_id:cardId,platform:platform})
         if (cardInfo) {
+            let view;
             try{
                 // 销毁原有的 view
                 this._destroyView(cardId);
                 // 创建新会话视图
-                const view = this._createWebView(cardId)
+                view = this._createWebView(cardId, platform)
+                view.initializing = true;
                 app.viewsMap.set(cardId, view);
                 const id = view.webContents.id
-                await app.sdb.update('cards',{window_id:id},{card_id:cardId})
+                await app.sdb.update('cards',{window_id:id,login_state:'connecting',online_status:'false'},{card_id:cardId})
                 await this._loadConfig(cardId);
                 await view.webContents.loadURL(cardInfo.platform_url);
+                view.initializing = false;
                 if (cardInfo.active_status === 'true') {
                     this._addListener(view)
                 }
                 return {status:true,message:'刷新成功'};
             }catch(error){
+                if (app.viewsMap.get(cardId) === view) this._destroyView(cardId);
+                await app.sdb.update('cards',{login_state:'offline',online_status:'false'},{card_id:cardId});
                 return {status:false,message:error.message};
             }
         }else {
@@ -79,12 +108,14 @@ class WindowService extends Service {
 
     async deleteCard(args, event) {
         const { platform, cardId } = args;
+        if (platform === 'TelegramK') return { status: false, message: 'TelegramK 已停用，历史数据已保留。' };
         try {
             const count = await app.sdb.delete('cards',{card_id:cardId,platform:platform})
-            await app.sdb.delete('card_config',{card_id:cardId})
-            await app.sdb.delete('number_record',{card_id:cardId,platform:platform})
             if (count >0) {
+                await app.sdb.delete('card_config',{card_id:cardId})
+                await app.sdb.delete('number_record',{card_id:cardId,platform:platform})
                 this._destroyView(cardId);
+                sshProxySettings.remove(cardId);
                 return {status:true,message:'删除会话成功'};
             }else return { status: false, message: '没有找到符合条件的会话' };
         } catch (err) {
@@ -95,26 +126,49 @@ class WindowService extends Service {
 
     async selectCard(args, event) {
         const { cardId,platform } = args;
+        if (platform === 'TelegramK') return { status: false, message: 'TelegramK 已停用，历史数据已保留。' };
         Log.info('卡片切换：',args)
         const cardInfo = await app.sdb.selectOne('cards',{card_id:cardId,platform:platform});
         if (cardInfo) {
             const window = app.viewsMap.get(cardId);
             if (window && !window.webContents.isDestroyed()) {
+                if (window.initializing) return {status:false,message:'账号正在连接，请稍候。'};
                 this._addListener(window)
                 //先修改所有数据状态为false
                 await app.sdb.update('cards',{active_status:"false"},{platform:platform})
-                await app.sdb.update('cards',{active_status: "true",show_badge:'false'},{card_id:cardId,platform:platform})
+                await app.sdb.update('cards',{
+                    active_status: "true",
+                    show_badge:'false',
+                    unread_count:0,
+                },{card_id:cardId,platform:platform})
+                unreadMessageCounter.markRead(cardId);
                 return {status:true,message:'切换会话成功'};
             }
             Log.info('创建新会话：',cardId)
             // 创建新会话视图
-            const view = this._createWebView(cardId);
+            const view = this._createWebView(cardId, platform);
+            view.initializing = true;
             app.viewsMap.set(cardId, view);
             const id = view.webContents.id
             await app.sdb.update('cards',{active_status: "false"},{platform:platform})
-            await app.sdb.update('cards',{window_id:id,active_status:"true"},{card_id:cardId,platform:platform})
-            await this._loadConfig(cardId);
-            await view.webContents.loadURL(cardInfo.platform_url);
+            await app.sdb.update('cards',{
+                window_id:id,
+                active_status:"true",
+                login_state:'connecting',
+                online_status:'false',
+                show_badge:'false',
+                unread_count:0,
+            },{card_id:cardId,platform:platform})
+            unreadMessageCounter.markRead(cardId);
+            try {
+                await this._loadConfig(cardId);
+                await view.webContents.loadURL(cardInfo.platform_url);
+            } catch (error) {
+                if (app.viewsMap.get(cardId) === view) this._destroyView(cardId);
+                await app.sdb.update('cards',{active_status:'false',login_state:'offline',online_status:'false'},{card_id:cardId});
+                throw error;
+            }
+            view.initializing = false;
             this._addListener(view)
             return {status:true,message:'加载新会话成功'};
         }
@@ -123,6 +177,7 @@ class WindowService extends Service {
     //初始化卡片，不显示
     async initCard(args, event) {
         const { cardId,platform } = args;
+        if (platform === 'TelegramK') return { status: false, message: 'TelegramK 已停用，历史数据已保留。' };
         Log.info('初始化卡片会话：',args)
         const cardInfo = await app.sdb.selectOne('cards',{card_id:cardId,platform:platform});
         if (cardInfo) {
@@ -131,23 +186,38 @@ class WindowService extends Service {
                 return {status:true,message:'启动会话成功'};
             }
             // 创建新会话视图
-            const view = this._createWebView(cardId);
+            const view = this._createWebView(cardId, platform);
+            view.initializing = true;
             app.viewsMap.set(cardId, view);
             const id = view.webContents.id
-            await app.sdb.update('cards',{window_id:id},{card_id:cardId,platform:platform})
-            await this._loadConfig(cardId);
-            await view.webContents.loadURL(cardInfo.platform_url);
+            await app.sdb.update('cards',{window_id:id,login_state:'connecting',online_status:'false'},{card_id:cardId,platform:platform})
+            try {
+                await this._loadConfig(cardId);
+                await view.webContents.loadURL(cardInfo.platform_url);
+            } catch (error) {
+                if (app.viewsMap.get(cardId) === view) this._destroyView(cardId);
+                await app.sdb.update('cards',{login_state:'offline',online_status:'false'},{card_id:cardId});
+                throw error;
+            }
+            view.initializing = false;
             return {status:true,message:'启动会话成功'};
         }
         return {status:false,message:'找不到该会话信息'};
     }
     async getCards(args, event) {
         const { platform } = args;
+        if (platform === 'TelegramK') return [];
         return await app.sdb.select('cards', {platform: platform});
     }
 
     async saveCardConfig(args, event) {
         const { card_id ,name} = args;
+        if (args.proxy_status === 'true' && args.proxy_type !== 'ssh') {
+            validateProxy({
+                proxyType: args.proxy_type, host: args.proxy_host, port: args.proxy_port,
+                username: args.proxy_username, password: args.proxy_password,
+            });
+        }
         const config = await app.sdb.selectOne('card_config',{card_id:card_id})
         const card = await app.sdb.selectOne('card_config',{card_id:card_id})
         if (config) {
@@ -189,8 +259,16 @@ class WindowService extends Service {
         app.viewsMap.forEach((view, key) => {
             this._destroyView(key)
         });
-        await app.sdb.update('cards',{show_badge:'false',online_status:'false',avatar_url:''},{})
-        mainWin.setTitle('setToolbox')
+        const cards = await app.sdb.select('cards', {});
+        cards.forEach((card) => unreadMessageCounter.markRead(card.card_id));
+        await app.sdb.update('cards',{
+            show_badge:'false',
+            unread_count:0,
+            online_status:'false',
+            login_state:'offline',
+            avatar_url:'',
+        },{})
+        mainWin.setTitle('seaToolbox')
     }
 
     async filterNumber(args, event) {
@@ -289,75 +367,31 @@ class WindowService extends Service {
     }
     async _applyProxySettings(webContents, config) {
         if (!webContents) {
-            Log.error('webContents 是必须的');
-            return;
+            throw new Error('代理会话不可用。');
         }
-        // 如果没有传入 config，删除现有的代理设置
         if (!config) {
-            Log.info('当前会话未提供代理config，删除现有的代理设置');
-            webContents.setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36")
-            webContents.session.setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36", "zh-CN")
-            await webContents.session.setProxy({proxyRules: '',mode: 'system'}, () => {
-                Log.info('代理设置已删除');
-            });
+            await webContents.session.closeAllConnections();
+            await webContents.session.setProxy({ mode: 'system' });
             return;
         }
-
-        // 检查 config 中的必要属性是否为空字符串或未定义
-        const requiredFields = ['proxyType', 'host', 'port'];
-        for (const field of requiredFields) {
-            if (!config[field] || config[field].trim() === '') {
-                Log.warn(`代理配置缺失或无效: ${field} 是必须的`);
-                // 删除原有的代理设置
-                webContents.session.setProxy({proxyRules: ''}, () => {
-                    Log.info('代理设置已删除');
-                });
-                return;
-            }
+        const proxy = validateProxy(config);
+        await webContents.session.closeAllConnections();
+        if (proxy.direct) {
+            await webContents.session.setProxy({ mode: 'direct' });
+            return;
         }
-
-        let proxyConfig = '';
-        // 根据代理模式构建代理配置
-        switch (config.proxyType) {
-            case 'noProxy':
-                proxyConfig = 'direct://';
-                return;
-            case 'http':
-                proxyConfig = `http://${config.host}:${config.port}`;
-                break;
-            case 'https':
-                proxyConfig = `https://${config.host}:${config.port}`;
-                break;
-            case 'socks4':
-                proxyConfig = `socks4://${config.host}:${config.port}`;
-                break;
-            case 'socks5':
-                proxyConfig = `socks5://${config.host}:${config.port}`;
-                break;
-            default:
-                Log.warn('未知的代理类型，使用直接连接');
-                proxyConfig = 'direct://';
-                break;
-        }
-
-        Log.info('配置代理：', proxyConfig);
-
-        // 将代理设置到 webContents 的 session 中
-        await webContents.session.setProxy({proxyRules: proxyConfig}, () => {
-            Log.info(`代理设置为: ${proxyConfig}`);
+        webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
+        webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+        await webContents.session.setProxy({
+            mode: 'fixed_servers', proxyRules: proxy.proxyRules, proxyBypassRules: '<-loopback>',
         });
-
-        // 监听登录事件以处理代理身份验证
         if (config.username && config.password) {
             webContents.on('login', (event, request, authInfo, callback) => {
-                event.preventDefault();
-                if (authInfo.isProxy && authInfo.host === config.host && authInfo.port === Number(config.port)) {
-                    Log.info('提供代理凭据');
+                if (authInfo.isProxy && authInfo.host.toLowerCase() === proxy.host.toLowerCase() && authInfo.port === proxy.port) {
+                    event.preventDefault();
                     callback(config.username, config.password);
                 }
             });
-        } else {
-            Log.info('代理配置中没有提供用户名和密码，跳过身份验证配置');
         }
     }
     _addListener(view) {
@@ -375,17 +409,25 @@ class WindowService extends Service {
             view.webContents.openDevTools()
         }
     }
-    _createWebView(cardId) {
+    _createWebView(cardId, platform) {
+        const webPreferences = {
+            sandbox: true,
+            devTools: false,
+            partition: `persist:${cardId}`,
+            nodeIntegration: false,
+            contextIsolation: true,
+        };
+        if (platform !== 'Instagram') {
+            webPreferences.preload = path.join(__dirname, '../preload/bridge.js');
+        }
         const view = new WebContentsView({
-            webPreferences: {
-                sandbox: true,
-                devTools: false,
-                partition: `persist:${cardId}`,
-                nodeIntegration: false,
-                contextIsolation: true,
-                preload: path.join(__dirname, '../preload/bridge.js') // 指定 preload 脚本路径
-            },
+            webPreferences,
         });
+        if (platform === 'WhatsApp' || platform === 'Instagram') {
+            const preload = path.join(__dirname, '../preload/phraseShortcut.js');
+            const preloads = view.webContents.session.getPreloads();
+            if (!preloads.includes(preload)) view.webContents.session.setPreloads([...preloads, preload]);
+        }
         // const mySession = session.fromPartition(`persist:${cardId}`);
         // mySession.webRequest.onCompleted({ urls: ['*://*/*'] }, (details) => {
         //     Log.info('请求 URL:', details.url);
@@ -456,13 +498,30 @@ class WindowService extends Service {
         }
 
         // 设置代理（仅在代理信息完整时）
-        if (config.proxyStatus === 'true' && config.proxyType && config.host && config.port) {
+        if (config.proxyStatus === 'true' && config.proxyType === 'ssh') {
+            view.webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
+            view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+            const sshConfig = sshProxySettings.load(cardId);
+            if (!sshConfig) throw new Error('SSH 代理尚未配置，请在账号设置中保存。');
+            await view.webContents.session.closeAllConnections();
+            const port = await this.sshProxies.start(cardId, sshConfig);
+            await view.webContents.session.setProxy({
+                mode: 'fixed_servers',
+                proxyRules: `socks5://127.0.0.1:${port}`,
+                proxyBypassRules: '<-loopback>',
+            });
+            if (!this.sshProxies.isConnected(cardId)) throw new Error('SSH 代理已断开，请刷新账号重试。');
+        } else if (config.proxyStatus === 'true') {
             await this._applyProxySettings(view.webContents, config);
-            Log.info('代理配置已应用:', { proxyType: config.proxyType, host: config.host, port: config.port, username: config.username });
+            Log.info('代理配置已应用');
         } else {
             // 如果没有代理信息，则清除代理设置
             await this._applyProxySettings(view.webContents, null);
             Log.info('代理配置已清除');
+        }
+        if (this.sshBlockedSessions.has(cardId)) {
+            view.webContents.session.webRequest.onBeforeRequest(null);
+            this.sshBlockedSessions.delete(cardId);
         }
 
         // 设置 Cookies
@@ -478,7 +537,7 @@ class WindowService extends Service {
         if (session && cookie) {
             session.cookies.set(cookie)
                 .then(() => {
-                    Log.info('Cookies 设置成功:', cookie);
+                    Log.info('Cookies 设置成功');
                 })
                 .catch((error) => {
                     Log.error('设置 Cookies 时出错:', error);
@@ -487,27 +546,39 @@ class WindowService extends Service {
     }
 
     _destroyView(cardId) {
+        let stopTunnel = true;
         try {
             // 从 app.viewsMap 获取 WebContentsView
             const view = app.viewsMap.get(cardId);
             // 检查 view 是否存在且未销毁
             if (view && !view.webContents.isDestroyed()) {
-                view.setVisible(false)
+                view.webContents.destroy()
+                app.viewsMap.delete(cardId);
                 const mainId = Addon.get('window').getMWCid();
                 const mainWindow = BrowserWindow.fromId(mainId);
                 Log.info('mainId:', mainId);
-                if (mainWindow) {
-                    // 销毁 WebContents 以释放资源
-                    view.webContents.destroy()
-                    mainWindow.contentView.removeChildView(view);
-                    // 从 app.viewsMap 中删除该视图的引用
-                    app.viewsMap.delete(cardId);
-                }
+                if (mainWindow) mainWindow.contentView.removeChildView(view);
             } else {
+                app.viewsMap.delete(cardId);
                 console.warn(`未找到 cardId 为 ${cardId} 的有效视图或视图已被销毁`);
             }
         } catch (error) {
             console.error(`销毁 WebContentsView 时出错: ${error.message}`);
+            const view = app.viewsMap.get(cardId);
+            if (view && !view.webContents.isDestroyed() && this.sshProxies.entries.has(cardId)) {
+                try {
+                    view.webContents.session.webRequest.onBeforeRequest((_details, callback) => callback({ cancel: true }));
+                    this.sshBlockedSessions.add(cardId);
+                    void view.webContents.session.closeAllConnections().catch(() => {
+                        Log.error('SSH 视图销毁失败后关闭网络连接失败。');
+                    });
+                } catch {
+                    stopTunnel = false;
+                    Log.error('无法安全关闭 SSH 视图，保持隧道运行以防止直连。');
+                }
+            }
+        } finally {
+            if (stopTunnel) this.sshProxies.stop(cardId);
         }
     }
 

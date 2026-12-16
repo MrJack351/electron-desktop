@@ -1,75 +1,86 @@
 <template>
-  <div ref="chartRef" class="chart-container"></div>
+  <div ref="chartRef" class="chart-container" role="img" aria-label="最近 30 天每日新增客户柱状图"></div>
 </template>
 
 <script setup>
-import { ref, onMounted, onUnmounted } from 'vue'
+import { onMounted, onUnmounted, ref, watch } from 'vue'
 import * as echarts from 'echarts'
 
-// 获取过去七天的日期
-const getLast7Days = () => {
-  const dates = []
-  for (let i = 6; i >= 0; i--) {
-    const date = new Date()
-    date.setDate(date.getDate() - i)
-    dates.push(`${date.getMonth() + 1}-${date.getDate()}`)
-  }
-  return dates
-}
+const props = defineProps({
+  data: {
+    type: Array,
+    default: () => [],
+  },
+})
 
 const chartRef = ref(null)
-let chartInstance = null
+let chartInstance
 
-const initChart = () => {
-  // 初始化图表
-  chartInstance = echarts.init(chartRef.value)
-  const option = {
+function renderChart() {
+  if (!chartRef.value) return
+  if (!chartInstance) chartInstance = echarts.init(chartRef.value)
+
+  chartInstance.setOption({
+    color: ['#5277f7'],
+    grid: { top: 28, right: 24, bottom: 42, left: 44 },
     tooltip: {
-      trigger: 'axis'
-    },
-    legend: {
-      data: ['翻译次数', '消耗字符数']
+      trigger: 'axis',
+      formatter: (items) => {
+        const item = items[0]
+        return `${item.axisValue}<br/>新增客户：${item.value}`
+      },
     },
     xAxis: {
       type: 'category',
-      data: getLast7Days()
+      boundaryGap: true,
+      data: props.data.map((item) => item.date),
+      axisLabel: {
+        color: '#8190a5',
+        hideOverlap: true,
+        formatter: (value) => {
+          const date = new Date(`${value}T00:00:00Z`)
+          return `${date.getUTCMonth() + 1}/${date.getUTCDate()}`
+        },
+      },
+      axisLine: { lineStyle: { color: '#e5eaf2' } },
+      axisTick: { show: false },
     },
     yAxis: {
-      type: 'value'
+      type: 'value',
+      minInterval: 1,
+      min: 0,
+      axisLabel: { color: '#8190a5' },
+      splitLine: { lineStyle: { color: '#edf0f5', type: 'dashed' } },
     },
-    series: [
-      {
-        name: '翻译次数',
-        type: 'line',
-        data: [120, 132, 101, 134, 90, 230, 210]
-      },
-      {
-        name: '消耗字符数',
-        type: 'line',
-        data: [220, 182, 191, 234, 290, 330, 310]
-      }
-    ]
-  }
-  chartInstance.setOption(option)
+    series: [{
+      name: '新增客户',
+      type: 'bar',
+      data: props.data.map((item) => item.count),
+    }],
+  }, true)
+}
+
+function resizeChart() {
+  chartInstance?.resize()
 }
 
 onMounted(() => {
-  initChart()
-  window.addEventListener('resize', chartInstance.resize)
+  renderChart()
+  window.addEventListener('resize', resizeChart)
 })
 
+watch(() => props.data, renderChart, { deep: true })
+
 onUnmounted(() => {
-  if (chartInstance) {
-    window.removeEventListener('resize', chartInstance.resize)
-    chartInstance.dispose()
-  }
+  window.removeEventListener('resize', resizeChart)
+  chartInstance?.dispose()
+  chartInstance = null
 })
 </script>
 
 <style scoped>
 .chart-container {
   width: 100%;
-  height: 100%;
-  min-height: 400px; /* 设置最小高度，保证自适应 */
+  height: 320px;
 }
 </style>
