@@ -1,39 +1,37 @@
-const request = require('../utils/request'); // 导入工具类
-const { app} = require('electron');
 const Log = require('ee-core/log');
-//获取语言列表
+const { createOfflineTranslateProvider } = require('./offlineTranslateProvider');
+const path = require('node:path');
+const { app } = require('electron');
+
+const offlineTranslate = createOfflineTranslateProvider({
+    modelsPath: app.isPackaged
+        ? path.join(process.resourcesPath, 'extraResources', 'offline-translation')
+        : path.join(app.getAppPath(), 'build', 'extraResources', 'offline-translation'),
+});
+
+function isConfigured() {
+    return offlineTranslate.isAvailable();
+}
+
 async function getLanguages() {
     try {
-        // 调用封装好的 get 请求，发送到指定的端点
-        return await request.get('/api/languageList/languageList'); // 返回数据以供其他地方使用
+        if (!offlineTranslate.isAvailable()) throw new Error('离线翻译模型未安装，请检查安装包。');
+        return { data: [{ code: 'zh-Hans', displayName: '简体中文' }] };
     } catch (error) {
-        throw error; // 抛出错误以便调用方处理
+        Log.warn('获取翻译语言列表失败：', error.message);
+        throw error;
     }
 }
-// 实现 translateText 函数
-async function translateText(text,localLanguage, targetLanguage) {
-    const requestBody = {
-        fromLang: localLanguage, // 假设源语言为本地语言
-        targetLang: targetLanguage,
-        text: text,
-        authCode: app.authCode, // 假设 authCode 已定义在 window 中
-    };
+
+async function translateText(text, sourceLanguage, targetLanguage) {
     try {
-        // 使用封装好的 request 模块的 POST 方法发送数据
-        const response = await request.post('/api/translate', requestBody);
-        Log.info('响应结果：',response)
-        // 判断响应状态码
-        if (response.code === 200) {
-            return response.data; // 返回翻译结果
-        } else {
-            return null;
-        }
+        return await offlineTranslate.translateText(text, sourceLanguage, targetLanguage);
     } catch (error) {
-        return null;
+        Log.warn('翻译请求失败：', error.message);
+        throw error;
     }
 }
-// 导出业务请求函数
-module.exports = {
-    translateText,
-    getLanguages
-};
+
+app.on('before-quit', offlineTranslate.close);
+
+module.exports = { translateText, getLanguages, isConfigured, isOfflineAvailable: offlineTranslate.isAvailable };

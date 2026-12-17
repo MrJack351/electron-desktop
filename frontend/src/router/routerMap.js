@@ -1,12 +1,7 @@
 const constantRouterMap = [
   {
-    path: '/login',
-    name: 'LoginIndex',
-    component: () => import('@/views/login/Index.vue')
-  },
-  {
     path: '/',
-    redirect: { name: 'LoginIndex' } // 根路径重定向到 /login
+    redirect: { name: 'HomeIndex' }
   },
   {
     path: '/home',

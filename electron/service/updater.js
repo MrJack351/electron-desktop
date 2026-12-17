@@ -8,6 +8,7 @@ const UtilsIS = require('ee-core/utils/is');
 const Ps = require('ee-core/ps');
 const UtilsHelper = require('ee-core/utils/helper');
 const IncrUpdaterPlugin = require('ee-incremental-updater');
+const isolationBuild = require('../utils/isolationBuild');
 
 class UpdaterService extends Service {
 
@@ -19,6 +20,7 @@ class UpdaterService extends Service {
      * 加载
      */
     load() {
+        if (isolationBuild) return;
         const status = {
             error: -1,
             available: 1,
@@ -91,6 +93,7 @@ class UpdaterService extends Service {
      * 检查更新
      */
     async checkUpdate() {
+        if (isolationBuild) throw new Error('隔离测试版本不支持更新。');
         const res = await IncrUpdaterPlugin.checkAvailable();
         Log.info('检查更新：', res);
         Log.info('插件对象：', IncrUpdaterPlugin);
@@ -100,6 +103,7 @@ class UpdaterService extends Service {
      * 下载
      */
     async download() {
+        if (isolationBuild) throw new Error('隔离测试版本不支持更新。');
         IncrUpdaterPlugin.download();
     }
 
@@ -107,6 +111,7 @@ class UpdaterService extends Service {
      * 重启
      */
     async relaunchApp() {
+        if (isolationBuild) throw new Error('隔离测试版本不支持更新。');
         // 打包安装后才调用
         if (!Ps.isPackaged()) return;
 

@@ -5,10 +5,12 @@ import importSvg from '@/assets/svgs/import.svg';
 import userportrait from '@/assets/svgs/userportrait.svg';
 import { nanoid } from 'nanoid'; // 用于生成唯一 ID
 import { ipc } from '@/utils/ipcRenderer';
+import { ElMessage } from 'element-plus';
 import ContactImporter from '../components/ContactImporter.vue';
 import UserPortrait from '../components/UserPortrait.vue';
 const addLoading = ref(false)
 const activeButtonLoading = ref(false)
+const proxyTestLoading = ref(false)
 const configForm = reactive({
   cardId: '',         // 对应数据库的 `card_id`
   name: '',           // 对应数据库的 `name`
@@ -20,6 +22,12 @@ const configForm = reactive({
   port: '',           // 对应数据库的 `proxy_port`
   username: '',       // 对应数据库的 `proxy_username`
   password: ''        // 对应数据库的 `proxy_password`
+});
+const sshForm = reactive({
+  fingerprint: '',
+  password: '',
+  requiresPassword: false,
+  confirmed: false,
 });
 const jsCode = ref('')
 const executeCode = (card)=>{
@@ -41,6 +49,23 @@ const props = defineProps({
   },
 });
 
+const whatsappStatusLabels = {
+  connecting: '连接中',
+  awaiting_login: '等待扫码',
+  connected: '已连接',
+  offline: '未启动',
+};
+function getCardStatusLabel(card) {
+  if (props.title === 'Instagram') return '登录状态请查看网页';
+  if (props.title !== 'WhatsApp') return card.online_status === 'true' ? '在线' : '未登录';
+  return whatsappStatusLabels[card.login_state]
+    || (card.online_status === 'true' ? '已连接' : '尚未登录');
+}
+function getUnreadCount(card) {
+  const count = Number(card.unread_count);
+  return Number.isSafeInteger(count) && count > 0 ? count : 0;
+}
+
 // 存储会话列表和当前选中的卡片索引
 const conversations = reactive([]);
 const selectedCardIndex = ref(null);
@@ -60,26 +85,36 @@ const ipcApiRoute = {
 
 
 onMounted(async () => {
-  // 页面加载时获取所有会话
+  ipc.on('online-notify', handleOnlineNotify);
+  ipc.on('new-message-notify', handleNewMessageNotify);
+  ipc.on('ssh-proxy-disconnected', handleSshDisconnect);
   await getAllSessions();
-  // 移除可能存在的旧的 'online-notify' 监听器，避免重复添加
-  ipc.removeAllListeners('online-notify');
-  // 监听进程消息
-  ipc.on('online-notify', (event, args) => {
-    const { onlineStatus, cardId ,avatarUrl} = args;
-    console.log('登录通知：', args);
-    getAllSessions();
-  });
-  ipc.removeAllListeners('new-message-notify');
-  // 添加新的监听器
-  ipc.on('new-message-notify', (event, data) => {
-    getAllSessions();
-  });
 });
 
-// 在组件卸载时，移除 'online-notify' 监听器，防止内存泄漏
+function handleSshDisconnect(_event, data) {
+  if (conversations.some((card) => card.card_id === data?.cardId)) {
+    ElMessage.error('SSH 代理已断开，连接已阻止。请刷新账号以重新连接。');
+  }
+}
+function handleOnlineNotify(_event, _args) {
+  void getAllSessions();
+}
+
+function handleNewMessageNotify(_event, data) {
+  if (data?.platform !== props.title) return;
+  const card = conversations.find((item) => item.card_id === data.cardId);
+  if (card && Number.isSafeInteger(data.unreadCount)) {
+    card.unread_count = data.unreadCount;
+    card.show_badge = data.unreadCount > 0 ? 'true' : 'false';
+    return;
+  }
+  void getAllSessions();
+}
+
 onUnmounted(() => {
-  ipc.removeAllListeners('online-notify');
+  ipc.removeListener('online-notify', handleOnlineNotify);
+  ipc.removeListener('new-message-notify', handleNewMessageNotify);
+  ipc.removeListener('ssh-proxy-disconnected', handleSshDisconnect);
 });
 // 监听 conversations 数组的变化
 watch(conversations, () => {
@@ -96,7 +131,7 @@ watch(conversations, () => {
 async function getAllSessions() {
   await ipc.invoke(ipcApiRoute.getSessions, { platform: props.title }).then((res) => {
     if (res) {
-      Object.assign(conversations,res.data)
+      conversations.splice(0, conversations.length, ...res.data)
       // console.log(conversations)
       setActiveStatus(); // 检查并设置激活状态
     }
@@ -106,11 +141,13 @@ async function getAllSessions() {
 function setActiveStatus() {
   const activeCardIndex = conversations.findIndex((card) => card.active_status==='true');
   selectedCardIndex.value = activeCardIndex !== -1 ? activeCardIndex : null;
-  const activeCard = conversations.find((card) => card.active_status==='true');
-  if (activeCard) {
+  const configuredCard = conversations.find((card) => card.card_id === configForm.card_id);
+  if (configuredCard) {
     ipc.invoke(ipcApiRoute.selectSession, {cardId:activeCard.card_id,platform:props.title}).then(res => {
       // getAllSessions()
     })
+  } else {
+    ElMessage.error('找不到当前账号，无法保存设置。');
   }
 }
 const cancelClick = ()=>{
@@ -132,11 +169,15 @@ function addConversation() {
     online: card.online,
     platform: props.title,
   };
-  ipc.invoke(ipcApiRoute.addSession, args).then((res) => {
+  ipc.invoke(ipcApiRoute.addSession, args).then(async (res) => {
     if (res.status) {
-      conversations.push(card);
-      setActiveStatus(); // 更新选中状态
+      await getAllSessions();
+    } else {
+      ElMessage.error(res.message || '创建会话失败');
     }
+  }).catch((error) => {
+    ElMessage.error(error.message || '创建会话失败');
+  }).finally(() => {
     addLoading.value = false;
   })
 }
@@ -200,6 +241,7 @@ const openAll = async () => {
 // 选择卡片
 function selectCard(index, card) {
   card.show_badge = 'false'
+  card.unread_count = 0
   return new Promise((resolve) => {
     // 如果当前卡片已被选中，则直接返回
     if (card.active_status === 'true') {
@@ -224,6 +266,10 @@ function selectCard(index, card) {
           // 若响应成功，则取消卡片的加载状态
           if (res.status) {
             card.loading = false;
+          } else {
+            card.loading = false;
+            ElMessage.error(res.message || '打开会话失败');
+            void getAllSessions();
           }
           resolve();
         })
@@ -231,13 +277,33 @@ function selectCard(index, card) {
           // 若出现错误，记录日志并取消加载状态
           console.error('选择卡片时出错:', error);
           card.loading = false;
+          ElMessage.error('打开会话失败，请检查网络后重试。');
+          void getAllSessions();
           resolve();
         });
   });
 }
-const confirmClick = () => {
+const confirmClick = async () => {
   const activeCard = conversations.find((card) => card.active_status==='true');
   if (activeCard) {
+    if (configForm.proxyStatus === 'true' && configForm.proxy === 'ssh') {
+      try {
+        await ipc.invoke('ssh-proxy-save', {
+          cardId: configForm.card_id,
+          fingerprintConfirmed: sshForm.confirmed,
+          settings: {
+            host: configForm.host, port: configForm.port, username: configForm.username,
+            authType: 'password', fingerprint: sshForm.fingerprint,
+            password: sshForm.password,
+          },
+        });
+      } catch (error) {
+        ElMessage.error(error?.message || '无法安全保存 SSH 设置。');
+        return;
+      } finally {
+        sshForm.password = '';
+      }
+    }
     // 将 `configForm` 对象的字段映射为数据库字段名的对象
     const args = {
       card_id: configForm.card_id,                    // 对应数据库的 `card_id`
@@ -249,20 +315,41 @@ const confirmClick = () => {
       proxy_host: configForm.host || '',             // 对应数据库的 `proxy_host`
       proxy_port: configForm.port || '',             // 对应数据库的 `proxy_port`
       proxy_username: configForm.username || '',     // 对应数据库的 `proxy_username`
-      proxy_password: configForm.password || ''      // 对应数据库的 `proxy_password`
+      proxy_password: configForm.proxy === 'ssh' ? '' : configForm.password || ''
     };
     // 调用 ipc.invoke 并传入转换后的参数
-    ipc.invoke(ipcApiRoute.addConfigInfo, args).then(res => {
-      console.log(res)
-      // 其他逻辑，例如关闭面板、刷新数据等
+    try {
+      const res = await ipc.invoke(ipcApiRoute.addConfigInfo, args);
+      if (!res.status) throw new Error(res.message || '保存配置失败。');
       settingPanel.value = false;
-      getAllSessions();
-    });
+      ElMessage.success('保存成功，请刷新账号以应用代理设置。');
+      await getAllSessions();
+    } catch (error) {
+      ElMessage.error(error?.message || '保存配置失败。');
+    }
   }
 };
+async function testSavedProxy() {
+  proxyTestLoading.value = true;
+  try {
+    const result = await ipc.invoke('proxy-test', configForm.card_id);
+    if (result.exitIp && result.siteReachable) {
+      ElMessage.success(`代理出口 IP：${result.exitIp}；WhatsApp 网站可访问。`);
+    } else if (result.exitIp) {
+      ElMessage.warning(`代理出口 IP：${result.exitIp}；WhatsApp 网站不可达或未确认。`);
+    } else {
+      ElMessage.warning('代理已连接 WhatsApp，但 ipify 查询失败，出口 IP 未知。');
+    }
+  } catch (error) {
+    ElMessage.error(error?.message || '代理检测失败。');
+  } finally {
+    proxyTestLoading.value = false;
+  }
+}
 // 处理设置按钮点击
 function handleSetting(card) {
   settingPanel.value = true
+  Object.assign(sshForm, { fingerprint: '', password: '', requiresPassword: false, confirmed: false });
   const args = { cardId: card.card_id};
   const fieldMapping = {
     card_id: card.card_id,
@@ -286,6 +373,14 @@ function handleSetting(card) {
         }
       }
       configForm['card_id'] = card.card_id;
+      if (configForm.proxy === 'ssh') {
+        ipc.invoke('ssh-proxy-status', card.card_id).then((status) => {
+          if (status.configured) {
+            sshForm.fingerprint = status.fingerprint;
+            sshForm.requiresPassword = status.requiresPassword;
+          }
+        }).catch(() => ElMessage.error('无法读取 SSH 配置。'));
+      }
     }
   });
 }
@@ -371,31 +466,24 @@ function handleClose(card) {
       >
         <!-- 状态和用户信息 -->
         <div class="status">
-          <span class="status-label" :class="{ 'online-status': card.online_status==='true' }">{{ card.online_status === 'true' ? '在线' : '未登录' }}</span>
+          <span class="status-label" :class="{ 'online-status': card.online_status === 'true', 'connecting-status': card.login_state === 'connecting' || card.login_state === 'awaiting_login' }">
+            {{ getCardStatusLabel(card) }}
+          </span>
         </div>
         <div class="card-header">
-          <!-- 根据 card.showBadge 控制徽标的显示 -->
           <el-badge
               style="margin-right: 10px"
-              v-if="card.avatar_url && card.show_badge==='true'"
-              is-dot
+              :value="getUnreadCount(card) || undefined"
+              :max="99"
+              :is-dot="getUnreadCount(card) === 0 && card.show_badge === 'true'"
+              :hidden="getUnreadCount(card) === 0 && card.show_badge !== 'true'"
               type="danger"
           >
-            <el-avatar :src="card.avatar_url" class="avatar" />
+            <el-avatar v-if="card.avatar_url" :src="card.avatar_url" class="avatar" />
+            <el-avatar v-else class="avatar">
+              <el-icon><User /></el-icon>
+            </el-avatar>
           </el-badge>
-
-          <!-- 当 avatar_url 存在但不显示徽标时 -->
-          <el-avatar
-              v-else-if="card.avatar_url"
-              :src="card.avatar_url"
-              class="avatar"
-              style="margin-right: 10px"
-          />
-
-          <!-- 当没有 avatar_url 时显示默认头像 -->
-          <el-avatar v-else style="margin-right: 10px" class="avatar">
-            <el-icon><User /></el-icon>
-          </el-avatar>
 
           <h4 class="title">{{ card.card_name ?? props.title }}</h4>
         </div>
@@ -471,8 +559,10 @@ function handleClose(card) {
                 <el-option label="HTTP" value="http"></el-option>
                 <el-option label="HTTPS" value="https"></el-option>
                 <el-option label="SOCKS5" value="socks5"></el-option>
+                <el-option label="SSH（本地 SOCKS 隧道）" value="ssh"></el-option>
               </el-select>
             </el-form-item>
+            <p>检测已保存代理时，会通过代理访问 WhatsApp 和 ipify；ipify 可看到代理出口公网 IP，不会收到聊天或代理密码。</p>
           </el-col>
 
           <el-col :span="24">
@@ -493,15 +583,36 @@ function handleClose(card) {
             </el-form-item>
           </el-col>
 
-          <el-col :span="24">
+          <el-col v-if="configForm.proxy !== 'ssh'" :span="24">
             <el-form-item label="密码" label-width="90px">
               <el-input type="password" v-model="configForm.password" placeholder="请输入密码"></el-input>
             </el-form-item>
+            <p v-if="configForm.proxy === 'socks5'">SOCKS5 仅支持无需用户名和密码的代理。使用代理时网页弹窗和非代理 UDP 被禁用。</p>
+            <p v-else-if="configForm.proxy === 'http' || configForm.proxy === 'https'">HTTP/HTTPS 代理密码保存在本机账号配置中。使用代理时网页弹窗和非代理 UDP 被禁用。</p>
           </el-col>
+          <template v-if="configForm.proxy === 'ssh'">
+            <el-col :span="24">
+              <el-alert v-if="sshForm.requiresPassword" type="warning" :closable="false"
+                title="旧版私钥认证已停用，请输入 SSH 密码并重新确认主机指纹后保存。旧配置在保存前不会被删除。" />
+              <el-form-item label="SSH 密码" label-width="90px">
+                <el-input v-model="sshForm.password" type="password" show-password placeholder="每次保存 SSH 设置时重新输入" />
+              </el-form-item>
+            </el-col>
+            <el-col :span="24">
+              <el-form-item label="主机指纹" label-width="90px">
+                <el-input v-model="sshForm.fingerprint" placeholder="SHA256:..." />
+              </el-form-item>
+              <el-checkbox v-model="sshForm.confirmed">
+                已通过独立可信渠道核对服务器 SHA-256 主机指纹
+              </el-checkbox>
+              <p>此指纹用于验证服务器身份，不是用户私钥。首次连接及指纹变更均需独立核对。断线时不会自动直连；SSH 模式禁用网页弹窗和非代理 UDP，通话等功能可能受限。</p>
+            </el-col>
+          </template>
         </el-row>
       </template>
       <template #footer>
         <div class="drawer-footer">
+          <el-button :loading="proxyTestLoading" @click="testSavedProxy">检测已保存代理</el-button>
           <el-button @click="cancelClick">取消</el-button>
           <el-button type="primary" @click="confirmClick">保存修改</el-button>
         </div>
@@ -595,6 +706,11 @@ function handleClose(card) {
 .online-status {
   background-color: #00b66f;
   color: #fff;
+}
+
+.connecting-status {
+  background-color: #fff1d6;
+  color: #9a6500;
 }
 
 .card-header {

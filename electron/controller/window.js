@@ -67,7 +67,10 @@ class WindowController extends Controller {
             return await Services.get('window').selectCard(args);
         } catch (error) {
             Log.error('选择会话时出错:', error);
-            return { status: false, message: '选择会话时出现异常，请稍后重试' };
+            const message = error.message && (error.message.startsWith('SSH ') || error.message.startsWith('代理') || error.message.startsWith('当前 SOCKS'))
+                ? error.message
+                : '选择会话时出现异常，请稍后重试';
+            return { status: false, message };
         }
     }
 
@@ -111,7 +114,9 @@ class WindowController extends Controller {
             return await Services.get('window').saveCardConfig(args);
         } catch (error) {
             Log.error('添加配置信息时出错:', error);
-            return { status: false, message: '保存配置时出现异常，请稍后重试' };
+            const message = error.message && (error.message.startsWith('代理') || error.message.startsWith('当前 SOCKS'))
+                ? error.message : '保存配置时出现异常，请稍后重试';
+            return { status: false, message };
         }
     }
 

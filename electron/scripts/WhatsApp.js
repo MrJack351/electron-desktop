@@ -1,45 +1,138 @@
 // whatsapp-content.js
+if (window.whatsappWindowsBanner) {
+    window.whatsappWindowsBannerStop?.();
+    window.whatsappWindowsBannerStop = window.whatsappWindowsBanner.start(document, MutationObserver);
+    window.addEventListener('pagehide', () => window.whatsappWindowsBannerStop?.());
+    window.addEventListener('pageshow', (event) => {
+        if (event.persisted) {
+            window.whatsappWindowsBannerStop = window.whatsappWindowsBanner.start(document, MutationObserver);
+        }
+    });
+}
 
 function printElementEvery5Seconds() {
     setInterval(() => {
-        const element = document.querySelector("#app > div > div.two._aigs.x1n2onr6.x13vifvy.x17qophe.x78zum5.xh8yej3.x5yr21d.x6ikm8r.x10wlt62.x1iek97a.x1w3jsh0.xf8xn22.x168nmei.x13lgxp2.x5pf9jr.xo71vjh.x1g0ag68.xcgwb2z.x4afe7t.x1alahoq.x1j6awrg.x1m1drc7.x1n449xj.x162n7g1.xitxdhh.x134s4mn.x1s928wv.x1setqd9 > header > div > div > div > div > span > div > div.x1c4vz4f.xs83m0k.xdl72j9.x1g77sc7.xeuugli.x2lwn1j.xozqiw3.x1oa3qoh.x12fk4p8.xyorhqc > div:nth-child(1) > div")
-        if (element) {
-            const avatar = document.querySelector("#app > div > div.two._aigs.x1n2onr6.x13vifvy.x17qophe.x78zum5.xh8yej3.x5yr21d.x6ikm8r.x10wlt62.x1iek97a.x1w3jsh0.xf8xn22.x168nmei.x13lgxp2.x5pf9jr.xo71vjh.x1g0ag68.xcgwb2z.x4afe7t.x1alahoq.x1j6awrg.x1m1drc7.x1n449xj.x162n7g1.xitxdhh.x134s4mn.x1s928wv.x1setqd9 > header > div > div > div > div > span > div > div.x1c4vz4f.xs83m0k.xdl72j9.x1g77sc7.xeuugli.x2lwn1j.xozqiw3.x1oa3qoh.x12fk4p8.xyorhqc > div:nth-child(2) > div > div > div > div > img")
-            const url = avatar?.src || '';
-            window.electronAPI.sendMsg({platform:'WhatsApp',online: true,avatarUrl:url}).then(res=>{
-                console.log('用户已登录：',res)
-            })
-        } else {
-            window.electronAPI.sendMsg({platform:'WhatsApp',online: false,avatarUrl: ''}).then(res=>{
-                console.log('用户未登录：',res)
-            })
-        }
+        const chatPane = document.querySelector('#pane-side');
+        const qrCode = document.querySelector('[data-testid="qrcode"], canvas[aria-label*="QR" i]');
+        const loginState = chatPane && !qrCode
+            ? 'connected'
+            : qrCode
+                ? 'awaiting_login'
+                : 'connecting';
+        const avatar = loginState === 'connected'
+            ? document.querySelector('#app header img[src]')
+            : null;
+        window.electronAPI.sendMsg({
+            platform: 'WhatsApp',
+            loginState,
+            online: loginState === 'connected',
+            avatarUrl: avatar?.src || '',
+        }).catch((error) => console.warn('无法更新 WhatsApp 登录状态：', error.message));
     }, 5000); // 每隔5000毫秒（5秒）调用一次
 }
 // 调用函数
 printElementEvery5Seconds();
 
 let languages = []
-function notify() {
-    window.electronAPI.newMsgNotify({platform:'WhatsApp'})
+let lastTranslationError = '';
+let lastTranslationErrorAt = 0;
+let languageListPromise;
+let translationConfiguredPromise;
+let translationConfigured = false;
+let inboundAutoTranslator;
+let inboundMessageObserver;
+let observedMainNode;
+let paneSideObserver;
+let observedPaneSideNode;
+const missingTranslationServiceMessage = '翻译不可用，请检查本机离线模型是否完整。';
+
+function showTranslationError(error) {
+    const message = error?.message || '离线翻译失败。';
+    const now = Date.now();
+    if (message === lastTranslationError && now - lastTranslationErrorAt < 5000) return;
+    lastTranslationError = message;
+    lastTranslationErrorAt = now;
+    window.electronAPI.showNotification({ message, type: 'is-danger' });
 }
+
+function getTranslationConfigured() {
+    if (!translationConfiguredPromise) {
+        translationConfiguredPromise = window.electronAPI.translationConfigured()
+            .then((configured) => {
+                translationConfigured = configured === true;
+                return translationConfigured;
+            })
+            .catch((error) => {
+                translationConfiguredPromise = null;
+                translationConfigured = false;
+                showTranslationError(error);
+                return false;
+            });
+    }
+    return translationConfiguredPromise;
+}
+
 monitorMainNode()
 
 //初始化语言列表
 function getLanguageList() {
-    window.electronAPI.languageList().then((response) => {
-        languages = response.data;
-    })
-}
-function sendMsg() {
-    // 假设你要替换的按钮是发送按钮
-    // let sendButton = document.querySelector('button.x1c4vz4f.x2lah0s.xdl72j9.xfect85.x1iy03kw.x1lfpgzf');
-    let sendButton = document.querySelector('footer span[data-icon="send"]').parentNode;
-    if (sendButton) {
-        sendButton.click();
-    }else {
-        console.log('发送按钮不存在！')
+    if (!languageListPromise) {
+        languageListPromise = window.electronAPI.languageList().then((response) => {
+            if (!Array.isArray(response?.data)) {
+                throw new Error('未能读取离线翻译语言列表。');
+            }
+            languages = response.data;
+            return languages;
+        }).catch((error) => {
+            languageListPromise = null;
+            languages = [];
+            showTranslationError(error);
+            return [];
+        })
     }
+    return languageListPromise
+}
+
+function clearTranslationLanguagePicker() {
+    document.querySelectorAll('.translate-btn, .popup, .language-list')
+        .forEach((element) => element.remove());
+}
+
+async function refreshTranslationLanguageList() {
+    translationConfiguredPromise = null;
+    translationConfigured = await getTranslationConfigured();
+    languageListPromise = null;
+    languages = [];
+    if (!translationConfigured) {
+        showTranslationError(new Error(missingTranslationServiceMessage));
+        clearTranslationLanguagePicker();
+        return [];
+    }
+    const availableLanguages = await getLanguageList();
+    if (availableLanguages.length > 0) {
+        addTranslateButtonWithSelect();
+        void processVisibleInboundMessages();
+    } else {
+        clearTranslationLanguagePicker();
+    }
+    return availableLanguages;
+}
+
+function handleTranslationCredentialsChanged() {
+    inboundAutoTranslator?.retryAfterCredentialsChange();
+    refreshTranslationLanguageList().then(() => processVisibleInboundMessages());
+}
+
+window.electronAPI.onTranslationCredentialsChanged(handleTranslationCredentialsChanged);
+function sendMsg() {
+    const sendIcon = document.querySelector('footer span[data-icon="send"]');
+    const sendButton = sendIcon?.parentElement;
+    if (!sendButton) {
+        showTranslationError(new Error('找不到 WhatsApp 发送按钮，请确认当前聊天仍然打开。'));
+        return false;
+    }
+    sendButton.click();
+    return true;
 }
 function startMonitor() {
     // 获取可编辑的 div 消息输入框 元素
@@ -133,7 +226,14 @@ function removeLoadingNode() {
     }
 }
 function addTranslateButtonWithSelect() {
-    let targetNode = document.querySelector('footer').firstChild.firstChild.firstChild.firstChild.firstChild;
+    if (document.querySelector('.translate-btn')) return;
+    if (languages.length === 0) return;
+    const footer = document.querySelector('footer');
+    const targetNode = footer?.firstChild?.firstChild?.firstChild?.firstChild?.firstChild;
+    if (!targetNode) {
+        console.warn('暂时无法显示翻译入口：WhatsApp 消息输入区域尚未加载。');
+        return;
+    }
     // 创建样式
     const style = document.createElement('style');
     style.textContent = `
@@ -271,12 +371,12 @@ function addTranslateButtonWithSelect() {
 
     const localLangBox = document.createElement('div');
     localLangBox.classList.add('select-box');
-    localLangBox.textContent = "Local：" + languages.find(lang => lang.code === getLocalLanguage()).displayName;
+    localLangBox.textContent = "本地语言：" + languageLabel(getLocalLanguage());
 
     // 目标语言选择框
     const targetLangBox = document.createElement('div');
     targetLangBox.classList.add('select-box');
-    targetLangBox.textContent = "Target：" + languages.find(lang => lang.code === getTargetLanguage()).displayName;
+    targetLangBox.textContent = "目标语言：" + languageLabel(getTargetLanguage());
 
     popup.appendChild(localLangBox);
     popup.appendChild(targetLangBox);
@@ -303,12 +403,12 @@ function addTranslateButtonWithSelect() {
 
     // 本地语言列表
     const localLangList = createLanguageList(languages, function(selectedLang) {
-        localLangBox.textContent = "Local：" + localStorage.getItem('localLanguage');
+        localLangBox.textContent = "本地语言：" + languageLabel(getLocalLanguage());
     }, 'localLanguage');  // 存储到 localStorage 的 localLanguage 键
 
     // 目标语言列表
     const targetLangList = createLanguageList(languages, function(selectedLang) {
-        targetLangBox.textContent = "Target：" + localStorage.getItem('targetLanguage');
+        targetLangBox.textContent = "目标语言：" + languageLabel(getTargetLanguage());
     }, 'targetLanguage');  // 存储到 localStorage 的 targetLanguage 键
 
     document.body.appendChild(localLangList);
@@ -327,6 +427,10 @@ function addTranslateButtonWithSelect() {
         toggleLanguageList(targetLangList, targetLangBox);
         localLangList.classList.remove('visible'); // 隐藏本地语言选择框的列表
     });
+
+    function languageLabel(code) {
+        return languages.find((language) => language.code === code)?.displayName || code;
+    }
 
     // 创建语言列表函数
     function createLanguageList(languages, onSelect, storageKey) {
@@ -347,8 +451,12 @@ function addTranslateButtonWithSelect() {
                 list.classList.remove('visible'); // 只隐藏当前的语言选择列表
                 if(storageKey === 'localLanguage') {
                     let newStr = getLocalLanguage();
-                    localLangBox.textContent = "Local：" + languages.find(lang => lang.code === getLocalLanguage()).displayName;
+                    localLangBox.textContent = "本地语言：" + languageLabel(getLocalLanguage());
                     if (oldStr !== newStr) {
+                        document.querySelectorAll('.sea-auto-translation').forEach((node) => node.remove());
+                        if (translationConfigured) {
+                            processVisibleInboundMessages();
+                        }
                         //查询所有的自定节点并删除
                         let customNodes = document.querySelectorAll('div[class="custom-translate-node"]');
                         customNodes.forEach((customNode)=>{
@@ -361,7 +469,7 @@ function addTranslateButtonWithSelect() {
                         })
                     }
                 }else {
-                    targetLangBox.textContent = "Target：" + languages.find(lang => lang.code === getTargetLanguage()).displayName;
+                    targetLangBox.textContent = "目标语言：" + languageLabel(getTargetLanguage());
                 }
             });
 
@@ -408,13 +516,18 @@ function addTranslateButtonWithSelect() {
     }
 }
 
-async function translateText(text, targetLanguage) {
+async function translateText(text, targetLanguage, sourceLanguage = getLocalLanguage(), { silent = false } = {}) {
     const args = {
-        local: getLocalLanguage(),  // 假设源语言为中文，可以根据需求动态设置
+        local: sourceLanguage,
         target: targetLanguage,
         text: text,
     };
-    return window.electronAPI.translateText(args)
+    try {
+        return await window.electronAPI.translateText(args)
+    } catch (error) {
+        if (!silent) showTranslationError(error)
+        throw error
+    }
 }
 
 async function getContentWithLineBreaks() {
@@ -456,24 +569,31 @@ function monitorMainNode() {
     const observer = new MutationObserver((mutationsList, observer) => {
         for (let mutation of mutationsList) {
             if (mutation.type === 'childList') {
-                //设置授权码
                 // 检查是否已经存在 id="main" 的节点
-                const mainNode = document.getElementById('pane-side');
+                const mainNode = document.querySelector('#main');
                 if (mainNode) {
-                    // 停止对 body 的观察，避免不必要的性能开销
-                    observer.disconnect();
-                    // 开始监听 #main 节点的子节点变化
-                    observePaneSide(mainNode);
-                    getLanguageList()
-                    //定时查找消息节点列表
-                    setInterval(processMessageList,500)
-                    break;
+                    observeInboundMessages(mainNode);
+                }
+                const paneSideNode = document.getElementById('pane-side');
+                if (paneSideNode && paneSideNode !== observedPaneSideNode) {
+                    paneSideObserver?.disconnect();
+                    observedPaneSideNode = paneSideNode;
+                    paneSideObserver = observePaneSide(paneSideNode);
+                    void refreshTranslationLanguageList();
                 }
             }
         }
     });
     // 开始观察 body 的子节点变化
     observer.observe(document.body, { childList: true, subtree: true });
+    const existingMainNode = document.querySelector('#main');
+    const existingPaneSideNode = document.getElementById('pane-side');
+    if (existingMainNode) observeInboundMessages(existingMainNode);
+    if (existingPaneSideNode) {
+        observedPaneSideNode = existingPaneSideNode;
+        paneSideObserver = observePaneSide(existingPaneSideNode);
+        void refreshTranslationLanguageList();
+    }
 
     // 监听 pane-side 子节点的 aria-selected 变化
     function observePaneSide(paneSideNode) {
@@ -486,8 +606,11 @@ function monitorMainNode() {
                     if (targetNode.getAttribute('aria-selected') === 'true') {
                         removeLoadingNode()
                         startMonitor()
-                        //添加翻译语言按钮
-                        addTranslateButtonWithSelect();
+                        observeInboundMessages(document.querySelector('#main'));
+                        requestAnimationFrame(() => { void processVisibleInboundMessages(); });
+                        if (translationConfigured) {
+                            getLanguageList().then(() => addTranslateButtonWithSelect());
+                        }
                     }
                 }
             });
@@ -497,6 +620,7 @@ function monitorMainNode() {
         const config = { attributes: true, subtree: true, attributeFilter: ['aria-selected'] };
         // 监听 pane-side 节点
         observer.observe(paneSideNode, config);
+        return observer;
     }
 
     // 处理消息列表翻译
@@ -641,6 +765,137 @@ function monitorMainNode() {
         }
     }
 }
+
+function observeInboundMessages(mainNode) {
+    if (!mainNode || mainNode === observedMainNode) return;
+    if (!window.whatsappAutoTranslation) {
+        throw new Error('WhatsApp 自动翻译组件未加载。');
+    }
+
+    inboundMessageObserver?.();
+    observedMainNode = mainNode;
+    if (!inboundAutoTranslator) {
+        inboundAutoTranslator = window.whatsappAutoTranslation.createInboundAutoTranslator({
+            isConfigured: getTranslationConfigured,
+            getTargetLanguage: getLocalLanguage,
+            translate: (text, targetLanguage) => translateText(text, targetLanguage, 'auto', { silent: true }),
+            onPending: (message) => renderAutoTranslationStatus(message, '翻译中…', 'pending'),
+            onSuccess: (message, translatedText) => renderAutoTranslationStatus(message, translatedText, 'translated'),
+            onFailure: (error, message) => renderAutoTranslationStatus(
+                message,
+                getAutoTranslationFailureHint(error),
+                'failed',
+            ),
+            onMissingCredentials: () => showTranslationError(new Error(missingTranslationServiceMessage)),
+        });
+    }
+
+    ensureAutoTranslationStyles();
+    inboundMessageObserver = window.whatsappAutoTranslation.observeMessageInsertions(mainNode, {
+        Observer: MutationObserver,
+        collectMessages: window.whatsappAutoTranslation.collectInboundMessagesFromMutations,
+        processMessages: (messages) => {
+            messages.forEach((message) => {
+                window.electronAPI.newMsgNotify({
+                    platform: 'WhatsApp',
+                    direction: message.direction,
+                    isSystem: message.isSystem,
+                    messageId: message.id,
+                    messageTimestamp: message.messageTimestamp,
+                }).catch((error) => console.warn('无法更新未读消息数：', error.message));
+            });
+            return inboundAutoTranslator.processMessages(messages);
+        },
+    });
+    void processVisibleInboundMessages();
+}
+
+function ensureAutoTranslationStyles() {
+    if (document.getElementById('sea-auto-translation-styles')) return;
+    const style = document.createElement('style');
+    style.id = 'sea-auto-translation-styles';
+    style.textContent = `
+        .sea-auto-translation {
+            display: block;
+            margin-top: 6px;
+            padding-top: 5px;
+            border-top: 1px solid rgba(120, 120, 120, 0.35);
+            color: #53636b;
+            font-size: 12px;
+            line-height: 1.4;
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+        }
+        .sea-auto-translation[data-state="pending"],
+        .sea-auto-translation[data-state="failed"] {
+            color: #7b858b;
+            font-style: italic;
+        }
+        .sea-auto-translation button {
+            margin-left: 8px;
+            border: 0;
+            padding: 2px 4px;
+            color: #087c68;
+            background: transparent;
+            cursor: pointer;
+            text-decoration: underline;
+        }
+        @media (prefers-color-scheme: dark) {
+            .sea-auto-translation { color: #bdc5c8; }
+            .sea-auto-translation[data-state="pending"],
+            .sea-auto-translation[data-state="failed"] { color: #909b9f; }
+            .sea-auto-translation button { color: #78cfba; }
+        }
+    `;
+    document.head.appendChild(style);
+}
+
+function renderAutoTranslationStatus(message, text, state) {
+    if (!message.node.isConnected || !message.host.isConnected) return () => {};
+    const existingNode = message.host.querySelector('.sea-auto-translation');
+    existingNode?.remove();
+
+    const statusNode = document.createElement('div');
+    statusNode.className = 'sea-auto-translation';
+    statusNode.dataset.state = state;
+    statusNode.setAttribute('aria-live', 'polite');
+    statusNode.textContent = text;
+    if (state === 'failed') {
+        const retry = document.createElement('button');
+        retry.type = 'button';
+        retry.textContent = '重试';
+        retry.setAttribute('aria-label', '重试翻译此条消息');
+        retry.addEventListener('click', (event) => {
+            event.stopPropagation();
+            if (!event.isTrusted) return;
+            void inboundAutoTranslator.retryMessage(message).catch(showTranslationError);
+        });
+        statusNode.appendChild(retry);
+    }
+    message.host.appendChild(statusNode);
+    return () => statusNode.remove();
+}
+
+function getAutoTranslationFailureHint(error) {
+    const message = error?.message || '';
+    if (message.includes('无法可靠识别') || message.includes('尚不支持')
+        || message.includes('只支持简体中文') || message.includes('过长')
+        || message.includes('离线翻译')) {
+        const marker = message.lastIndexOf('Error: ');
+        return marker < 0 ? message : message.slice(marker + 7);
+    }
+    return '译文暂不可用';
+}
+
+function processVisibleInboundMessages() {
+    if (!translationConfigured || !inboundAutoTranslator || !observedMainNode) return Promise.resolve();
+    const messages = Array.from(observedMainNode.querySelectorAll('.message-in'))
+        .slice(-10)
+        .map(window.whatsappAutoTranslation.createInboundMessage)
+        .filter(Boolean);
+    return inboundAutoTranslator.processMessages(messages);
+}
+
 function generateLoadingNode() {
     // 创建一个容器节点
     let loadingNode = document.createElement('div');
@@ -740,8 +995,7 @@ function operationNode(action, node, parentNode = undefined) {
 }
 // 获取存储的语言
 function getLocalLanguage() {
-    const storedLanguage = localStorage.getItem('localLanguage');
-    return storedLanguage || 'zh';  // 默认语言为 '中文'
+    return 'zh-Hans';
 }
 // 获取存储的语言
 function getTargetLanguage() {
@@ -918,7 +1172,6 @@ function listenToElementChanges(targetElementSelector) {
                 if(isGlobalObserverEnabled){
                     console.log(`有新消息触发`);
                     // 你可以在这里处理变化，比如记录、通知等
-                    notify()
                 }
 
 

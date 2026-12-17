@@ -29,8 +29,14 @@ class UserService extends Service {
                 record = await app.sdb.select('follow_up_record',{platform:platform,phone_number:phone_number,card_id:card_id});
             }else {
                 //创建新的记录
-                await app.sdb.insert('user_portrait',{card_id:card_id,platform:platform,phone_number:phone_number});
-                user = {card_id:card_id,platform:platform,phone_number:phone_number,country:'',gender:'',notes:''}
+                const createdAt = new Date().toISOString();
+                await app.sdb.insert('user_portrait',{
+                    card_id:card_id,
+                    platform:platform,
+                    phone_number:phone_number,
+                    created_at:createdAt,
+                });
+                user = {card_id:card_id,platform:platform,phone_number:phone_number,country:'',gender:'',notes:'',created_at:createdAt}
                 Log.info('用户不存在记录：新建记录')
             }
             return {status:true,message:'查询成功',userInfo:user,record:record};

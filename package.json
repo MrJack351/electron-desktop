@@ -18,7 +18,7 @@
     "re-sqlite": "electron-rebuild -f -w better-sqlite3",
     "build-sqlite": "electron-rebuild -f -w better-sqlite3",
     "build-w-32": "electron-builder --config=./electron/config/builder.json -w=nsis --ia32",
-    "build-w-64": "electron-builder --config=./electron/config/builder.json -w=nsis --x64 && ee-bin updater --platform=windows_64",
+    "build-w-64": "npm run build-frontend && electron-builder --config=./electron/config/builder.json -w=nsis --x64 && ee-bin updater --platform=windows_64",
     "build-w-arm64": "electron-builder --config=./electron/config/builder.json -w=nsis --arm64",
     "build-we": "electron-builder --config=./electron/config/builder.json -w=portable --x64",
     "build-wz": "electron-builder --config=./electron/config/builder.json -w=7z --x64",
@@ -49,22 +49,26 @@
     "debug": "^4.3.3",
     "ee-bin": "^1.8.3",
     "electron": "31.0.0",
-    "electron-builder": "^23.6.0",
+    "electron-builder": "26.18.0",
     "eslint": "^5.13.0",
     "eslint-plugin-prettier": "^3.0.1",
     "icon-gen": "^5.0.0",
     "nodemon": "^2.0.16"
   },
   "dependencies": {
+    "@xenova/transformers": "2.17.2",
     "axios": "^1.7.7",
     "better-sqlite3": "^11.5.0",
+    "cld3-asm": "4.0.0",
     "dayjs": "^1.10.7",
     "ee-core": "2.11.0",
     "ee-incremental-updater": "^2.1.0",
     "electron-updater": "6.3.9",
+    "franc": "6.2.0",
     "lodash": "^4.17.21",
     "lottie-web": "^5.12.2",
     "node-machine-id": "^1.1.12",
+    "ssh2": "^1.17.0",
     "vue3-lottie": "^3.3.1"
   }
 }

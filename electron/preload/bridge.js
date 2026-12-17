@@ -3,22 +3,21 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 // 在 contextBridge 中暴露 API 给渲染进程
 contextBridge.exposeInMainWorld('electronAPI', {
-  ipcRenderer: ipcRenderer,
   // 号码过滤通知
   sendFilterNotify: (data) => {
     ipcRenderer.send('filter-notify', data);
   },
   // 暴露通知函数，使用 Bulma 样式
   showNotification: ({ message = '默认通知', type = 'is-info' }) => {
-    // 创建通知容器
+    const allowedTypes = ['is-info', 'is-success', 'is-warning', 'is-danger'];
     const notification = document.createElement('div');
-    notification.classList.add('notification', type); // 使用 Bulma 的类
+    notification.classList.add('notification', allowedTypes.includes(type) ? type : 'is-info');
 
-    // 设置通知的内HTML结构
-    notification.innerHTML = `
-      <button class="delete"></button>
-      ${message}
-    `;
+    const closeButton = document.createElement('button');
+    closeButton.className = 'delete';
+    const messageNode = document.createElement('span');
+    messageNode.textContent = String(message);
+    notification.append(closeButton, messageNode);
 
     // 设置通知的基本样式和动画
     Object.assign(notification.style, {
@@ -42,7 +41,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
     }, 10);
 
     // 添加关闭按钮的事件
-    const closeButton = notification.querySelector('.delete');
     closeButton.addEventListener('click', () => {
       notification.style.opacity = '0';
       notification.style.transform = 'translateY(-20px)';
@@ -63,8 +61,19 @@ contextBridge.exposeInMainWorld('electronAPI', {
   languageList: () => {
     return ipcRenderer.invoke('language-list');
   },
+  translationConfigured: () => {
+    return ipcRenderer.invoke('translation-configured');
+  },
   translateText: (args) => {
     return ipcRenderer.invoke('translate-text', args);
+  },
+  onTranslationCredentialsChanged: (callback) => {
+    if (typeof callback !== 'function') {
+      throw new TypeError('callback must be a function');
+    }
+    const listener = () => callback();
+    ipcRenderer.on('translation-credentials-changed', listener);
+    return () => ipcRenderer.removeListener('translation-credentials-changed', listener);
   },
   sendMsg: (args) => {
     return ipcRenderer.invoke('online-notify', args);
